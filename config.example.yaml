@@ -1,0 +1,397 @@
+# ═══════════════════════════════════════════════════════════════
+# Easy Clash Proxies 完整配置文件
+# 代理协议内核：mihomo（Clash.Meta）
+# ═══════════════════════════════════════════════════════════════
+
+# ───────────────────────────────────────────────────────────────
+# 运行模式
+# ───────────────────────────────────────────────────────────────
+# pool: 单端口代理池，所有节点共享一个端口，自动负载均衡
+# multi-port: 多端口模式，每个节点独立端口
+# hybrid: 混合模式，同时启用 pool + multi-port
+# 运行拓扑已固定为双栈：共享 pool 入口 + 每节点独立端口同时启动。
+# mode 字段不再生效（旧值会被忽略，保留仅供旧配置文件解析）。
+# mode: pool
+
+# 日志级别: debug, info, warn, error
+log_level: info
+
+# ───────────────────────────────────────────────────────────────
+# 日志轮转配置
+# ───────────────────────────────────────────────────────────────
+# output: "stdout"（仅控制台）或 "file"（控制台+文件轮转），默认 stdout
+# file: 日志文件路径，默认 logs/easy_clash_proxies.log
+# max_size: 单个日志文件最大 MB，超出后自动轮转，默认 50
+# max_backups: 保留旧日志文件个数，默认 3
+# max_age: 保留旧日志文件天数，默认 7
+# compress: 是否压缩轮转后的旧日志，默认 false
+log:
+  output: stdout
+  file: logs/easy_clash_proxies.log
+  max_size: 50
+  max_backups: 3
+  max_age: 7
+  compress: false
+
+# 全局跳过 SSL 证书验证（默认 false，不建议在生产环境启用）
+skip_cert_verify: false
+
+# 外部 IP 地址，用于导出配置时替换 0.0.0.0（可选）
+# external_ip: "your.public.ip"
+
+# ───────────────────────────────────────────────────────────────
+# 监听配置（Pool 模式入口，支持 HTTP/SOCKS5）
+# ───────────────────────────────────────────────────────────────
+listener:
+  address: 0.0.0.0      # 监听地址
+  port: 2323            # 监听端口
+  username: username    # 代理认证用户名
+  password: password    # 代理认证密码
+  # 握手完成后，双向零字节持续空闲多久关闭该连接（默认 20m；填 0 或 0s 关闭该机制）。
+  # 仅回收完全静默的连接：有心跳、长轮询或持续流量的隧道不受影响。
+  idle_timeout: 20m
+
+# ───────────────────────────────────────────────────────────────
+# 代理池配置
+# ───────────────────────────────────────────────────────────────
+pool:
+  # 调度模式: sequential（顺序）, random（随机）, balance（均衡）, latency（最低延迟）
+  mode: sequential
+  # 连续失败多少次后加入黑名单
+  failure_threshold: 3
+  # 黑名单持续时间（建议 1h-6h，默认 24h 可能过长）
+  # 节点被黑名单后将完全不可用，直到时间到期或手动释放
+  # 可通过 WebUI 或 API 手动释放：POST /api/nodes/{tag}/release
+  blacklist_duration: 24h
+  # 暂时性故障（超时、连接重置、503）的冷却时间
+  # 这类故障通常会自行恢复，不计入 failure_threshold，只临时跳过该节点，到期自动恢复
+  # 冷却期间该节点不会被选中；若池内所有节点都在冷却，请求会失败而不是继续打限流节点
+  transient_cooldown: 60s
+  # 429 限流（Too Many Requests）的冷却时间
+  # 留空则跟随 transient_cooldown（注意：在 WebUI 保存过设置后，该值会被固化写入本文件）
+  # 共享/免费节点被 CDN 限流时很常见；如需 429 后长时间避开该节点，可设为 2h / 6h 等
+  rate_limit_cooldown: 60s
+  # 是否启用代理重试：节点拨号失败后自动切换下一个节点重试
+  # 多端口模式下池只有 1 个成员，重试会再次拨同一节点
+  retry_enabled: true
+  # 重试次数（包含首次拨号），默认 3
+  retry_attempts: 3
+  # 命名会话绑定的节点拨号失败时是否立即拉黑（默认 true）
+  # 真实传输故障立刻按 blacklist_duration 拉黑，不必等 failure_threshold 累计；
+  # 429/超时类仍只按对应冷却处理。设为 false 则回到阈值累计逻辑（仍会自动换节点重试）
+  blacklist_failed_pin: true
+  # 用户 / 分池已统一由 WebUI「用户与分池」维护（accounts.json），
+  # 旧版 pool.user_pools 写入路径已停用，请勿再在本文件中配置分池。
+  # ───────────────────────────────────────────────────────────────
+  # 调用方零感知：改道与熔断
+  # ───────────────────────────────────────────────────────────────
+  # 一次请求内所有改道必须在该预算内完成，超时才向调用方返回失败（默认 3s）
+  switch_budget: 3s
+  # 单次上游拨号超时；留空自动取 switch_budget 的一半（最多 2s），
+  # 保证首个节点卡死时仍有时间改道
+  # dial_timeout: 2s
+  # 主动健康探测周期（默认 5m，建议弱网络下调到 30s 并配合限速）
+  health_interval: 5m
+  # 每节点三态熔断（Closed/Open/HalfOpen）；false 可回到纯黑名单+冷却逻辑
+  enable_circuit_breaker: true
+  # 池内全部节点不可用时：none（默认，不回落）/ default_pool / direct
+  fallback: none
+  # 独立账号与分池由 WebUI「用户与分池」维护，数据落在本文件同目录的 accounts.json
+  # 变更即时生效，无需重载核心，也不会打断在途连接。
+
+# ───────────────────────────────────────────────────────────────
+# 会话路由与旧版粘性代理（仅 pool / hybrid 模式生效）
+# ───────────────────────────────────────────────────────────────
+# 主 listener 端口支持「用户名.sessionID」固定上游节点，普通用户名沿用池调度。
+# 要求 listener 已配置非空用户名，密码沿用原认证配置（建议使用非空强密码）。
+# 会话 ID 支持 [A-Za-z0-9_-]，长度 1–100。
+# 例如 listener.username 为 wang、password 为 "1234" 时：
+  # http://wang.account01:1234@127.0.0.1:2323  固定会话
+  # http://wang:1234@127.0.0.1:2323            普通调度
+# 固定上游节点不等于保证公网出口 IP 永久不变。节点失效时按池重试策略切换，
+# 已建立连接不迁移，已发送请求不因 HTTP 业务错误自动重放。
+# 固定绑定针对 TCP；UDP 请求需要回退时不改 TCP 绑定，不保证 UDP 固定出口。
+# 空闲 TTL 按新连接拨号活动计算；已有长连接中的流量不续期。
+# 同一节点 URI 身份的绑定跨订阅刷新/核心重载保留，进程重启后清空。
+# enabled / port 仅控制旧「来源 IP」粘性端口，与主入口会话功能相互独立。
+sticky:
+  session_enabled: true # 主端口会话路由；省略时默认 true
+  session_ttl: 24h      # 命名会话空闲释放时长；正时长且不超过 8760h，支持 30m / 24h 等
+  max_sessions: 10000   # 命名会话容量，1–100000；超过上限时清理最近最少使用的绑定
+  enabled: false        # 是否额外监听旧来源 IP 粘性端口
+  port: 2324            # 旧粘性端口（留空或 0 则为 listener.port + 1）
+
+# ───────────────────────────────────────────────────────────────
+# 多端口模式配置（multi-port / hybrid 模式使用）
+# ───────────────────────────────────────────────────────────────
+multi_port:
+  address: 0.0.0.0      # 监听地址
+  base_port: 24000      # 起始端口号
+  username: mpuser      # 默认认证用户名
+  password: mppass      # 默认认证密码
+
+# ───────────────────────────────────────────────────────────────
+# 管理面板配置
+# ───────────────────────────────────────────────────────────────
+management:
+  enabled: true                                      # 是否启用管理面板
+  listen: 0.0.0.0:9091                               # 监听地址
+  probe_target: http://cp.cloudflare.com/generate_204  # 健康检查目标
+  password: ""                                       # WebUI 访问密码，为空则不需要密码
+  # probe_concurrency: 8                             # 健康探测并发（2-1024，默认 8，保持低调以免影响代理流量）
+  # probe_active_limit: 100                          # 活跃代理连接达到该值时暂停本轮健康探测，0 = 不限制
+
+# ───────────────────────────────────────────────────────────────
+# DNS 说明
+# ───────────────────────────────────────────────────────────────
+# 节点连接、订阅与测绘抓取使用系统 DNS（容器内通常为 127.0.0.11 内嵌解析器）。
+# 地域解析如需指定 DNS 服务器，见下方 geoip.dns_* 配置。
+# 旧版 `dns:` 配置段从未被解析，已移除；填写该段不会生效。
+
+# ───────────────────────────────────────────────────────────────
+# GeoIP 地域分区配置（可选）
+# ───────────────────────────────────────────────────────────────
+# 启用后会为节点打上地域标签（jp/kr/us/hk/tw/sg/cn/overseas），用于 WebUI 统计、筛选与
+# 分区路由（/jp/、/cn/、/overseas/ 等）。无法判定的节点（无库、解析失败、内网地址、ssr）
+# 归入 other，界面显示「未知」。
+geoip:
+  enabled: true                      # 是否启用 GeoIP 地域标记
+  database_path: "./GeoLite2-Country.mmdb"           # 相对路径按 config.yaml 所在目录解析；首次启动时自动下载
+  auto_update_enabled: true                          # 是否启用自动更新数据库（推荐）
+  auto_update_interval: 24h                          # 自动更新间隔（默认 24 小时）
+  # 地域解析 DNS（只影响域名节点的地域标签，不影响节点连接与订阅抓取）
+  # dns_server: "223.5.5.5"          # 留空 = 系统 DNS；仅接受 IP（可带端口）
+  # dns_port: 53
+  # dns_fallback: ["8.8.8.8", "1.1.1.1"]   # 主 DNS 失败后按顺序重试
+  # 注意：
+  #   - 首次启动会自动从 GitHub 下载 GeoIP 数据库（约 9MB）
+  #   - 启用 auto_update_enabled 后，后台按间隔下载并原子替换数据库文件
+  #   - 更新不会主动重载核心/断开连接，新的地域结果在下次重载核心时生效
+
+# ───────────────────────────────────────────────────────────────
+# 订阅自动刷新配置（可选）
+# ───────────────────────────────────────────────────────────────
+# subscription_refresh:
+  # enabled: false              # 是否启用定时刷新
+  # interval: 1h                # 刷新间隔（默认 1 小时）
+  # timeout: 30s                # 获取订阅的超时时间
+  # fetch_concurrency: 16       # 订阅抓取并发数（默认 16，最大 32）
+  # health_check_timeout: 60s   # 新节点健康检查超时
+  # drain_timeout: 30s          # 旧实例排空超时时间
+  # min_available_nodes: 1      # 最少可用节点数，低于此值不切换
+
+# ═══════════════════════════════════════════════════════════════
+# 节点配置方式（三选一或混合使用）
+# ═══════════════════════════════════════════════════════════════
+
+# ───────────────────────────────────────────────────────────────
+# 方式 1: 订阅链接（推荐，自动获取并写入 nodes.txt）
+# ───────────────────────────────────────────────────────────────
+# subscriptions:
+  # - "https://example.com/subscribe?token=xxx"
+  # - "https://another.com/api/v1/client/subscribe?token=yyy"
+
+# ───────────────────────────────────────────────────────────────
+# 方式 2: 节点文件（每行一个代理 URI）
+# ───────────────────────────────────────────────────────────────
+# nodes_file: nodes.txt
+
+# ───────────────────────────────────────────────────────────────
+# 方式 3: 直接在配置文件中配置节点
+# ───────────────────────────────────────────────────────────────
+nodes:
+  # 最简配置：只需 URI，名称从 # 后自动提取。
+  # 此地址仅展示格式，使用前请替换为真实节点；使用订阅/文件时，先配置好
+  # 实际来源再删除此示例，避免 lookup server: NXDOMAIN 探测噪声。
+  - uri: "vless://uuid@server:443?security=tls&type=ws&path=/path#节点名称"
+
+  # 完整配置：手动指定名称和端口
+  # - name: "自定义名称"
+  #   uri: "ss://base64@server:8388"
+  #   port: 24001              # 手动指定端口（multi-port/hybrid 模式）
+  #   username: "custom_user"  # 覆盖默认认证（可选）
+  #   password: "custom_pass"
+
+# ───────────────────────────────────────────────────────────────
+# 支持的代理协议
+# ───────────────────────────────────────────────────────────────
+# - VMess:    vmess://base64_encoded_json
+# - VLESS:    vless://uuid@server:port?params#name
+# - Trojan:   trojan://password@server:port?params#name
+# - SS:       ss://method:password@server:port#name
+  #           ss://base64(method:password)@server:port#name
+  #           ss://base64(method:password@server:port)#name
+# - Hysteria2: hy2://password@server:port?params#name
+# - Hysteria: hysteria://server:port?protocol=udp&auth=token&upmbps=100&downmbps=100#name
+# - SSR:      ssr://base64(host:port:protocol:method:obfs:base64(password)/?params)#name
+# - SOCKS5:  socks5://[user:pass@]server:port#name
+# - HTTP:    http://[user:pass@]server:port#name
+  #          https://[user:pass@]server:port#name
+# - AnyTLS:  anytls://password@server:443?params#name
+# - TUIC:    tuic://uuid:password@server:443?params#name
+# 注意：Clash YAML 订阅中的 Snell / WireGuard / Mieru / SSH 等 mihomo
+# 全量协议会以原始代理映射（raw_proxy）保存并直接构建；URI 中 mihomo
+# 无法表达的协议或参数会在构建时跳过并输出日志。
+#
+# 订阅来源除 http(s) URL 外，还支持本地文件（相对/绝对路径或 file:// 前缀）
+# 与内联内容（inline:<base64>），便于直接添加 Clash YAML / Base64 订阅。
+
+# ═══════════════════════════════════════════════════════════════
+# 二开扩展：来源与验证
+# ═══════════════════════════════════════════════════════════════
+# 扩展能力已融入原主面板（监控看板 / 会话路由 / 诊断分析 / 系统设置 / 控制台日志），
+# 无需单独页面；JSON API 前缀 /api/ext/，沿用主面板登录鉴权。
+extension:
+  enabled: true                        # 新配置默认开启扩展（来源仍按下方各项独立开关）
+  # outbound_proxy: "http://127.0.0.1:7897"   # 来源出站默认代理
+  # cache_file: extension_nodes.txt           # 旧版缓存文件（仅首次迁移读取，已退役）
+  # max_nodes: 2000                           # 扩展节点容量上限（默认 2000；-1 不限制）
+
+  # 网络空间测绘：内置 fofa / hunter / quake 预设（默认关闭），
+  # 同时完整保留任意自定义 provider。凭据仅填环境变量名，明文由 .env 注入。
+  # 预设参数参考 thinkoaa/Deadpool v1.8 的 API 事实独立重写（未复制其 GPLv3 源码）。
+  # mapping:
+  #   enabled: false
+  #   interval: 6h
+  #   timeout: 20s
+  #   concurrency: 4
+  #   max_results: 200
+  #   rate_limit_per_min: 30
+  #   presets:
+  #     - platform: fofa
+  #       enabled: false
+  #       key_env: FOFA_KEY               # FOFA 现行为 key-only
+  #       # email_env: FOFA_EMAIL         # 仅旧账号需要，可选
+  #       query: 'protocol=="socks5" && country="CN" && banner="Method:No Authentication"'
+  #       size: 300
+  #       encoding: url                  # url=URLEncoding；若平台要求标准 base64 改为 std
+  #     - platform: hunter
+  #       enabled: false
+  #       key_env: HUNTER_API_KEY
+  #       query: 'protocol=="socks5"&&protocol.banner="No authentication"&&ip.country="CN"'
+  #       size: 200                       # 需为 100 的倍数，按 100 条/页翻页
+  #       encoding: url
+  #     - platform: quake
+  #       enabled: false
+  #       key_env: QUAKE_TOKEN
+  #       query: 'service:socks5  AND country: "CN" AND response:"No authentication"'
+  #       size: 500
+  #       encoding: url
+  #   providers:                           # 自定义来源：以下字段全部可自行填写
+  #     - name: my-provider
+  #       enabled: false
+  #       endpoint: ""                     # 自填 API 地址
+  #       method: GET                     # GET / POST / PUT
+  #       auth:
+  #         type: query                   # query / header / bearer / basic / none
+  #         key_name: key
+  #         key_env: MAPPING_API_KEY     # 凭据走环境变量，日志不打印
+  #       query_param: q                  # 搜索词参数名
+  #       query: ""                       # 自填搜索词/语法
+  #       query_encoding: ""              # "" 原文 / std 标准 base64 / url URL-safe base64
+  #       body_template: ""               # POST JSON 体模板，占位符 {query} {size} {start} {page} {key}
+  #       request_interval: ""            # 页间等待，如 Hunter 需 3s
+  #       extra_params: {}
+  #       pagination:
+  #         enabled: false
+  #         param: page
+  #         start: 1
+  #         max_pages: 1
+  #         size_param: size
+  #         size: 100
+  #       response:
+  #         format: json                  # json / text
+  #         results_path: "results"      # 点分路径，数字段表示数组下标
+  #         text_pattern: ""              # text 模式可用 (?P<host>...)(?P<port>...)
+  #         fields:
+  #           host: "1"                   # 字段路径或数组下标
+  #           port: "2"
+  #           protocol: ""
+  #           username: ""
+  #           password: ""
+  #           name: ""
+  #           default_protocol: http
+
+  # proxy_pool 方式获取免费代理：抓取 → 统一验证 → 入池。
+  # 内置源默认全部关闭，需用户显式启用；不依赖 Redis / 外部内核。
+  # freepool:
+  #   enabled: false
+  #   interval: 5m
+  #   timeout: 10s
+  #   concurrency: 4
+  #   max_results: 200
+  #   rate_limit_per_min: 60
+  #   fetchers:
+  #     - name: my-free-list
+  #       enabled: false
+  #       url: ""
+  #       format: text                   # text / json
+  #       json_path: ""
+  #       protocol: http
+  #   external_api:                      # 可选：对接已部署的 proxy_pool
+  #     enabled: false
+  #     base_url: "http://127.0.0.1:5010"
+  #     get_path: "/get/"
+  #     count_path: "/count/"
+  #     batch: 20
+
+  # 全维度验证（公共 echo 服务）：连通 / 握手 / 出口 IP / 匿名度 /
+  # DNS 泄漏风险 / 延迟 / 速率 / 地域实测 / 多次复检 / 评分准入，
+  # 以及「代理真实性」与「恶意 MITM」两项硬门禁判定。
+  # verification:
+  #   enabled: true
+  #   echo_ip_url: "https://httpbin.org/ip"
+  #   echo_headers_url: "https://httpbin.org/headers"
+  #   echo_download_url: "https://httpbin.org/bytes/65536"
+  #   region_url: "http://ip-api.com/json/{ip}?fields=country,countryCode,query"
+  #   region_disabled: false           # 设为 true 可关闭地域实测
+  #   timeout: 8s
+  #   concurrency: 6
+  #   retries: 3
+  #   retry_interval: 200ms
+  #   rate_limit_per_min: 240
+  #   min_score: 40
+  #   recheck_interval: 10m
+  #   max_failures: 3
+  #   no_proxy: ""                       # 特殊目标（逗号分隔）全程不走代理
+
+  #   # 后台降载：分批验证 + 活跃连接让路，避免抓取/验证抢占代理带宽。
+  #   batch_size: 5                      # 每批同时发起的验证数量
+  #   batch_interval: 200ms              # 两批之间的停顿
+  #   active_connection_limit: 100       # 活跃连接达到该值时跳过本轮抓取/验证，0 = 不启用
+
+  #   # 已测节点黑名单：按 ip:port 去重，避免同一端点被反复抓取与验证。
+  #   # 省略即用默认值；填 0s 表示该原因不拉黑（下一轮立即重测）。
+  #   blacklist_timeout: 10m             # 连接超时
+  #   blacklist_unreachable: 6h          # 不可达（默认 6h，避免频繁重启反复全测）
+  #   blacklist_score: 1h                # 分数低于准入线
+  #   blacklist_hard: 24h                # 不真实 / 疑似 MITM 等硬拒绝
+  #   blacklist_persist: true            # 落盘保存（data/ext_tested.json），重启后仍生效
+
+  #   # 代理真实性：确认为真实转发代理，排除蜜罐 / 拦截页 / 普通 HTTP 服务。
+  #   authenticity:
+  #     enabled: true                    # 省略时默认启用
+  #     require_exit_differs: true       # 出口 IP 必须不同于直连 IP
+  #     require_declared_match: true     # 出口 IP 必须等于测绘宣称 IP
+  #     check_url: "https://www.baidu.com/robots.txt"
+  #     expect_keyword: "Baiduspider"    # 响应体期望片段（拦截页检测）
+  #     expect_sha256: ""                # 填写后优先于关键字，做精确内容指纹
+  #     check_status: true
+  #     follow_redirect: false           # 不跟随重定向，避免被劫持页面蒙混
+  #     action: reject                   # reject / mark / downgrade
+
+  #   # 恶意 MITM 五层判定：L1 严格证书校验、L2 证书/公钥基线、
+  #   # L3 响应体哈希、L4 注入头/降级、L5 可信与黑名单。
+  #   # 注意：参考项目 Deadpool 使用 InsecureSkipVerify，无任何 MITM 检测，
+  #   # 本节为本工程独立实现，不受全局 skip_cert_verify 影响。
+  #   mitm:
+  #     enabled: true                    # 省略时默认启用
+  #     probe_url: "https://www.baidu.com/robots.txt"   # 可信 HTTPS 基线目标（必须 https）
+  #     verify_certificate: true
+  #     compare_cert_baseline: true
+  #     compare_body_hash: true
+  #     check_headers: true
+  #     trusted_fingerprints: []         # 非空时启用证书指纹白名单
+  #     blacklist_ips: []
+  #     blacklist_fingerprints: []
+  #     action: reject                   # reject / mark / downgrade

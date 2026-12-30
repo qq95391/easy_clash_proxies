@@ -1,0 +1,55 @@
+# Binaries
+/easy-proxies
+/easy-proxies-*
+/easy_clash_proxies
+/easy_clash_proxies-*
+*.exe
+
+# Configuration (contains sensitive data)
+config.yaml
+nodes.txt
+node_ports.json
+config.yaml.lock
+nodes.txt.lock
+node_ports.json.lock
+
+# GeoIP database (auto-downloaded)
+*.mmdb
+GeoLite2-Country.mmdb
+
+# Logs
+*.log
+
+# IDE and editor
+.idea/
+.vscode/
+.serena/
+*.swp
+*.swo
+*~
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Go
+vendor/
+
+# Test artifacts
+coverage.out
+coverage.html
+
+# Qodo
+.qodo/
+
+# AI tool artifacts
+.ace-tool/
+.codegraph/
+
+# Docker 部署：本地配置与凭据，不入库
+.env
+.env.*
+!.env.example
+data/
+/logs/
